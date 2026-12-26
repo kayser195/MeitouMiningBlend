@@ -1,7 +1,8 @@
 # Strength Mining Blend Meitou
 
 `MeitouMiningBlend`: a MeitouClient code mod for Kenshi. **Hand mining uses and trains Strength and Labouring, half and half** (the ratio can be changed). **It
-works by itself: KPAF is not needed.**
+works by itself: KPAF is not needed.** Published on the Steam Workshop as item
+[3863276862](https://steamcommunity.com/sharedfiles/filedetails/?id=3863276862).
 
 In Kenshi a job has a single skill. It sets both how fast the work goes and which skill gains the experience. Hand mining uses Labouring.
 Without a code mod, a 50/50 split of two skills is not possible. This mod adds the split.
@@ -98,11 +99,11 @@ Copy `bin/Release/MeitouMiningBlend/` to `<Kenshi>/mods/MeitouMiningBlend/` and 
 Load order does not matter for the blend. The mod reads the hand mines from the game data as loaded, after every data mod.
 
 Build with `~/.dotnet/dotnet build -c Release`. The build stops if any text in the `.mod` header is over 8,000 bytes, because FCS cannot read
-a header text over 8,192 bytes and crashes. The description is 2,778 bytes. The released DLL carries no test code: the tests' hooks are
+a header text over 8,192 bytes and crashes. The description is 2,170 bytes. The released DLL carries no test code: the tests' hooks are
 compiled into Debug builds only.
 
-The `.info` has no Workshop id yet (`id 0`). FCS writes the id at the first upload. `_MeitouMiningBlend.img` is a placeholder picture, to be
-replaced before the first upload.
+The `.info`, `.img` and `.mod` are the Workshop item's own (item 3863276862). The `.info` carries that id, so FCS updates the item instead of
+making a new one. `tools/description.txt` holds the same description as the `.mod`.
 
 ## The version check, and its limit
 

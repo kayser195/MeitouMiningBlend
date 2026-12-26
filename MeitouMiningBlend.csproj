@@ -51,8 +51,8 @@
     <InternalsVisibleTo Include="MeitouMiningBlend.Tests" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 
-  <!-- The manifest next to the DLL, and the mod's Workshop identity: _MeitouMiningBlend.info (no Workshop id yet: FCS writes the id at the first
-       upload), _MeitouMiningBlend.img (a placeholder picture to replace) and MeitouMiningBlend.mod (FCS type 17, 0 records, the author and the
+  <!-- The manifest next to the DLL, and the mod's Workshop identity: _MeitouMiningBlend.info (Workshop item 3863276862, so FCS updates
+       that item), _MeitouMiningBlend.img (the item's picture) and MeitouMiningBlend.mod (FCS type 17, 0 records, the author and the
        Workshop description, which puts the mod in the launcher's list and mods.cfg). PreserveNewest: a newer .info, .img or .mod FCS saved into the
        output folder is not replaced by a rebuild. -->
   <ItemGroup>
@@ -63,7 +63,7 @@
   </ItemGroup>
 
   <!-- The .mod must be a real FCS file (type 17 header, 0 records): MeitouClient refuses one shorter than its 4-byte file type or of a type
-       outside 8..17. The .info must name this mod; its id may be 0 until the first upload (FCS then writes the new item's id into it). -->
+       outside 8..17. The .info must name this mod; its id is the Workshop item FCS updates. -->
   <Target Name="CheckModFiles" BeforeTargets="CopyFilesToOutputDirectory">
     <PropertyGroup>
       <_ModFile>$(MSBuildProjectDirectory)/MeitouMiningBlend.mod</_ModFile>

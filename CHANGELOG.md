@@ -18,5 +18,5 @@ First release, for MeitouClient 0.49.1. Works by itself; KPAF is not needed.
   reader list must equal MeitouClient 0.49.1's, or the mod installs nothing and says so. Run-time faults (a failed patch, a work-step speed
   that is not the game's for the job's own skill) keep the game's value; three turn the mod off.
 - Patches `ProductionSystem.WorkStep` and `ProduceStep` only. `OperatingXp` is called, not patched (70 IL bytes, too small to patch reliably).
-- The released DLL carries no test code. `.mod` header version 1; description 2,778 bytes. The `.info` has no Workshop id yet; the `.img`
-  is a placeholder.
+- The released DLL carries no test code. `.mod` header version 1; description 2,170 bytes. The `.mod`, `.info` and `.img` are the
+  Workshop item's own (item 3863276862).

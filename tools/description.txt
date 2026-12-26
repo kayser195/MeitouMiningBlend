@@ -1,31 +1,36 @@
-MeitouClient code mod: hand mining uses and trains Strength and Labouring half and half. It works by itself: KPAF is not needed.
+[h1]Strength Mining Blend Meitou[/h1]
+Hand mining uses and trains Strength and Labouring together, half and half. In the base game it uses only Labouring. A small MeitouClient code mod.
+
+[b]Requires MeitouClient 0.49.1 or later.[/b] It works on its own and needs no other mod.
 
 [h2]What it does[/h2]
 [list]
-[*]A worker at a hand mine works at the speed of a blended skill: 0.5 x Strength + 0.5 x Labouring (each with its injury multiplier), on the game's own speed curve.
-[*]The job's experience is split: half goes to Strength, half to Labouring. Nothing is created or lost; each skill then rises on its own curve as usual.
-[*]Player operators, NPC workers and slaves alike. Caged prisoners do not work, as in the game.
-[*]No other job and no other experience changes, and no game data: hunger, output and storage stay as they are. Combat still trains Strength as before; wells and farms are untouched.
+[*][b]Work speed[/b] comes from both skills. At the default 50/50, a miner with Labouring 60 and Strength 20 works as if their skill were 40.
+[*][b]Experience[/b] is split between both skills. The total stays the same as the game's, so nothing extra is gained and nothing is lost.
+[*]Covers mining iron, stone and copper by hand: the rocks, Ore Mine I and II, Stone Mine I to IV, and Quarry Mine A and B. Mines from other mods count too, if they use the game's mining jobs and need no power.
+[*]Applies to your characters, NPC workers and slaves.
 [/list]
 
-[h2]Which mines[/h2]
-[b]The base game's hand mines[/b]: the Ore, Stone and Quarry mines and the iron, stone and copper rocks (14 buildings, Labouring in the base game). [b]Drills are not hand mines[/b] and stay as they are: Ore Drill I to III, the Copper Ore Drills and the powered Stone Mines V to VII. They share the mines' jobs, so the mod tells them apart by building: drills draw power.
-It works by itself; KPAF is not needed. If a mod puts mining on Strength (KPAF 0.2.2's "Hard labor uses strength", or lucidmadness's original), those mines blend the same way; no mine blends twice.
+[h2]What it leaves alone[/h2]
+[list]
+[*]Drills and other powered mines, including ore drills, copper drills and Stone Mine V to VII.
+[*]Every other job, and experience from anything else.
+[*]Hunger and how much a mine can store.
+[/list]
 
 [h2]Settings[/h2]
+In Mod Settings you can turn the blend on or off and change the Strength share (50% by default). A status row shows whether it is active and how many hand mines it covers.
+
+[h2]Good to know[/h2]
 [list]
-[*][b]Blend Strength and Labouring for hand mining[/b]: on by default. Off: the game's own single-skill job.
-[*][b]Strength share (%)[/b]: 50 by default (half and half), 0 to 100 in steps of 5. 0 is Labouring only, the base game's own job; 100 is Strength only.
-[*][b]Status[/b]: whether the blend runs, how many hand mines blend, faults. Its label names the mod's version.
+[*][b]After a MeitouClient update:[/b] the mod checks the game code it relies on. If that code has changed, the mod turns itself off with a notice and mining works as it does without the mod, until I update it. If the code is the same, it keeps working.
+[*]A miner with high Labouring but low Strength will mine more slowly at first, until their Strength catches up.
+[*][b]Kenshi Patches and Fixes Meitou:[/b] the two mods work together, with its "Hard labor uses strength" setting on or off. That setting will be removed from Patches and Fixes in version 0.2.3, and this mod takes its place.
+[*][b]Multiplayer:[/b] every player needs the mod. The host's settings apply to everyone.
 [/list]
 
-[h2]Version check[/h2]
-The mod patches two methods of MeitouClient's production code. At start it checks those methods and the ones it relies on against MeitouClient 0.49.1 (their exact code, by fingerprint). On any other MeitouClient version, older or changed, it installs nothing, shows a short notice naming both versions, and hard labour works as in the base game (one skill per job) until an updated MeitouMiningBlend is out. Expect an update after some MeitouClient releases. If anything goes wrong while it runs, the game's own value is kept; three such faults turn the mod off for the session.
+[h2]Install[/h2]
+Install MeitouClient, subscribe, and enable the mod in the launcher.
 
-[h2]Multiplayer[/h2]
-Every player needs the mod (the game checks that code mods match). The host's switch and share apply to everyone. With the blend off, or at 0 % Strength for the base game's mines, the world is exactly the game's.
-
-[h2]Saves[/h2]
-Nothing is saved: you can add or remove the mod at any time.
-
-MIT licence. Supports MeitouClient 0.49.1 and later checked versions.
+[h2]Licence[/h2]
+MIT, by kayser195.

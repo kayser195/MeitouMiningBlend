@@ -2,10 +2,13 @@ using System.Text.Json;
 
 namespace MeitouMiningBlend.Tests;
 
-/// <summary>The files the build carries: the .mod header FCS reads, the .info without an id yet, the placeholder picture, versions, licence.</summary>
+/// <summary>The files the build carries: the .mod header FCS reads, the .info with the Workshop id, the picture, versions, licence.</summary>
 static class WorkshopTests
 {
     const string Name = "MeitouMiningBlend";
+
+    /// <summary>The mod's Workshop item; with another id (or 0) FCS would not update it.</summary>
+    const string WorkshopId = "3863276862";
 
     /// <summary>The .mod header version of 1.0.0, the first release.</summary>
     const int HeaderVersion = 1;
@@ -23,7 +26,7 @@ static class WorkshopTests
     [
         ("workshop: the .mod is an FCS type 17 header FCS can read: every text under 8,000 bytes, the description under 7,700", ModHeader),
         ("workshop: the description says what it does, what it needs and what it does on unknown versions", Description),
-        ("workshop: the .info names the mod and has no Workshop id yet; the picture is there", Info),
+        ("workshop: the .info names the mod, its title and its Workshop id; the picture is there", Info),
         ("workshop: meitou.json, the assembly and the build output agree on 1.0.0 and 0.49.1; MIT licence", Versions),
     ];
 
@@ -106,17 +109,18 @@ static class WorkshopTests
     {
         var (_, strings, _) = Header(File.ReadAllBytes(Path.Combine(Folder(), Name + ".mod")));
         string d = strings.First(s => s.Name == "description").Text;
-        foreach (var must in new[] { "Strength and Labouring half and half", "It works by itself: KPAF is not needed", "Drills are not hand mines", "Hard labor uses strength", "MeitouClient 0.49.1",
-            "installs nothing", "hard labour works as in the base game", "updated MeitouMiningBlend", "Every player needs the mod" })
+        foreach (var must in new[] { "Strength and Labouring together, half and half", "needs no other mod", "Drills and other powered mines", "Hard labor uses strength",
+            "Requires MeitouClient 0.49.1", "turns itself off with a notice", "mining works as it does without the mod", "every player needs the mod" })
             c.That(d.Contains(must, StringComparison.Ordinal), $"the description says \"{must}\"");
     }
 
     static void Info(Checks c)
     {
         string info = File.ReadAllText(Path.Combine(Folder(), "_" + Name + ".info"));
-        c.That(info.Contains($"<mod>{Name}</mod>") && info.Contains("<id>0</id>"), "names the mod, id 0 (FCS writes the id at the first upload)");
+        c.That(info.Contains($"<mod>{Name}</mod>") && info.Contains($"<id>{WorkshopId}</id>"), $"names the mod, Workshop id {WorkshopId}");
+        c.That(info.Contains("<title>Strength Mining Blend Meitou</title>"), "the public title");
         var img = File.ReadAllBytes(Path.Combine(Folder(), "_" + Name + ".img"));
-        c.That(img.Length > 1000 && img[0] == 0xFF && img[1] == 0xD8, "the placeholder picture is a JPEG");
+        c.That(img.Length > 1000 && img[0] == 0xFF && img[1] == 0xD8, "the picture is a JPEG");
     }
 
     static void Versions(Checks c)
