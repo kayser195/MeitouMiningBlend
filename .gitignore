@@ -1,0 +1,36 @@
+# Build output
+bin/
+obj/
+out/
+*.user
+.vs/
+.vscode/
+.idea/
+
+# Built releases kept locally (binaries of earlier versions) and archives
+releases/
+*.zip
+*.7z
+
+# Editor and system files
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Scratch and backup files
+*.bak
+*.orig
+*.tmp
+*~
+backup*/
+scratch*/
+
+# Never in this repository: the game client, Kenshi or Workshop folders
+MeitouClient/
+mods/
+workshop/
+
+# Other mods' .mod files (only this mod's own record-free one is kept)
+*.mod
+!MeitouMiningBlend.mod

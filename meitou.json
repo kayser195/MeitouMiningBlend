@@ -1,0 +1,8 @@
+{
+  "id": "MeitouMiningBlend",
+  "apiVersion": 10,
+  "version": "1.0.0",
+  "assemblies": ["MeitouMiningBlend.dll"],
+  "entry": "MeitouMiningBlend.MiningBlendMod",
+  "gameVersion": ">=0.49.1"
+}

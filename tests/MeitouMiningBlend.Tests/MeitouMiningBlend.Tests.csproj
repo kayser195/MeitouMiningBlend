@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The mod's tests: a console runner (no test framework, nothing to download), exit code = failed checks. Build and run from the mod's folder
+       (see README "Tests"): Debug, against the installed MeitouClient 0.49.1 (the only version the mod supports); the game's assemblies are
+       copied next to the runner so it can load them. A made-up game database is built in memory; no game install is needed. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- As the game runs (MeitouClient.runtimeconfig.json): no tiered compilation, so a patched method is compiled once and a later tier never
+         replaces the patched code. -->
+    <TieredCompilation>false</TieredCompilation>
+    <TieredPGO>false</TieredPGO>
+    <MeitouGameDir Condition="'$(MeitouGameDir)' == ''">$(HOME)/.local/share/Meitou/versions/0.49.1</MeitouGameDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../MeitouMiningBlend.csproj" Properties="MeitouGameDir=$(MeitouGameDir)" />
+    <Reference Include="MeitouClient" HintPath="$(MeitouGameDir)/MeitouClient.dll" />
+    <Reference Include="Meitou.Simulation" HintPath="$(MeitouGameDir)/Meitou.Simulation.dll" />
+    <Reference Include="Meitou.Core" HintPath="$(MeitouGameDir)/Meitou.Core.dll" />
+    <Reference Include="Meitou.Data" HintPath="$(MeitouGameDir)/Meitou.Data.dll" />
+    <Reference Include="0Harmony" HintPath="$(MeitouGameDir)/0Harmony.dll" />
+  </ItemGroup>
+
+</Project>
