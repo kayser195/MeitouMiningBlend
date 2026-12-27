@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -10,16 +9,10 @@ using Meitou.Simulation.Production;
 namespace MeitouMiningBlend.Engine;
 
 /// <summary>
-/// The version gate's measurements, made once per process on the running MeitouClient (MeitouPathfinding 2.1.1's gate, its code copied):
-/// <list type="bullet">
-/// <item>a method's <b>canonical fingerprint</b>: its whole instruction list, each operand resolved to a name (types, members and strings by
-/// name, branch targets as instruction numbers), with the compiler's closure and state-machine numbers dropped, hashed. Two versions give the
-/// same fingerprint exactly when the method does the same thing with the same members; token numbers and byte offsets do not count, every
-/// opcode, constant, member and branch does;</item>
-/// <item>the <b>reader list</b>: every method of the game's simulation that calls the work step, the producer step, the operating experience or
-/// the skill read, as "method -> member" lines. A new work path changes it.</item>
-/// </list>
-/// Anything that cannot be read gives a value the known set does not have, so the gate refuses (unknown = off).
+/// What the mod reads of the running MeitouClient at start: whether it has every member the hooks use (<see cref="MissingMembers"/>), and a
+/// method's <b>canonical fingerprint</b>: its whole instruction list, each operand resolved to a name (types, members and strings by name, branch
+/// targets as instruction numbers), with the compiler's closure and state-machine numbers dropped, hashed. Two versions give the same fingerprint
+/// exactly when the method does the same thing with the same members. Since 1.1.0 a fingerprint only fills the log line; it turns nothing off.
 /// </summary>
 public static class Gate
 {
@@ -31,8 +24,6 @@ public static class Gate
     static readonly Dictionary<MethodBase, string> s_prints = [];
     static readonly Lock s_lock = new();
     static readonly Regex Generated = new(@"(<>c__DisplayClass|<>9__|b__|d__|g__[A-Za-z0-9_]+\|)\d+(_\d+)?", RegexOptions.Compiled);
-    static long s_printTicks, s_readerTicks;
-    static int s_printed, s_scanned;
 
     /// <summary>The fingerprint of <paramref name="method"/>'s body (computed once per method and process).</summary>
     public static string Fingerprint(MethodBase method)
@@ -41,13 +32,10 @@ public static class Gate
         {
             if (s_prints.TryGetValue(method, out var known)) return known;
         }
-        long t0 = Stopwatch.GetTimestamp();
         string print = Fingerprint(method.GetMethodBody()?.GetILAsByteArray(), method);
         lock (s_lock)
         {
             s_prints[method] = print;
-            s_printTicks += Stopwatch.GetTimestamp() - t0;
-            s_printed++;
         }
         return print;
     }
@@ -194,103 +182,45 @@ public static class Gate
         return t.IsConstructedGenericType ? own + "<" + string.Join(",", t.GetGenericArguments().Select(TypeName)) + ">" : own;
     }
 
-    /// <summary>A method of the game as the reader list names it: "Type.Name(parameters)", closure numbers dropped.</summary>
-    static string Caller(MethodBase m) =>
-        Generated.Replace($"{TypeName(m.DeclaringType)}.{m.Name}({string.Join(",", m.GetParameters().Select(p => TypeName(p.ParameterType)))})", "$1#");
-
     #endregion
 
-    #region Reader list
-
-    static string[]? s_readers;
-
-    /// <summary>The members the reader list watches: the work step, the producer step, the operating experience and the skill read.</summary>
-    static readonly string[] Watched = ["WorkStep", "ProduceStep", "OperatingXp", "Effective"];
+    #region Link check
 
     /// <summary>
-    /// The reader list of the running game, sorted: one "Caller -> Member" line per method of the game's simulation that calls a watched member.
-    /// Read once per process; an error gives ["unreadable: ..."], which the known set does not have.
+    /// The game members the code of <paramref name="types"/> (and their nested types) uses that the running MeitouClient does not have, or null
+    /// when it has them all. Without this a member that is gone would throw out of a hook when it is first compiled, inside the game's own code.
     /// </summary>
-    public static IReadOnlyList<string> Readers
-    {
-        get
-        {
-            lock (s_lock)
-            {
-                if (s_readers is not null) return s_readers;
-            }
-            long t0 = Stopwatch.GetTimestamp();
-            string[] readers;
-            int scanned = 0;
-            try
-            {
-                readers = ScanReaders(out scanned);
-            }
-            catch (Exception e)
-            {
-                readers = ["unreadable: " + e.GetType().Name];
-            }
-            lock (s_lock)
-            {
-                s_readers ??= readers;
-                s_readerTicks = Stopwatch.GetTimestamp() - t0;
-                s_scanned = scanned;
-                return s_readers;
-            }
-        }
-    }
-
-    static string[] ScanReaders(out int scanned)
+    public static string? MissingMembers(params Type[] types)
     {
         const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        var module = typeof(ProductionSystem).Module;
-        var watched = new Dictionary<int, string>();
-        foreach (var m in typeof(ProductionSystem).GetMethods(all).Where(m => Watched.Contains(m.Name)))
-            watched[m.MetadataToken] = $"ProductionSystem.{m.Name}";
-
-        var lines = new SortedSet<string>(StringComparer.Ordinal);
-        scanned = 0;
-        foreach (var type in module.GetTypes())
+        var missing = new SortedSet<string>(StringComparer.Ordinal);
+        void Check(Type type)
+        {
             foreach (var m in type.GetMethods(all).Cast<MethodBase>().Concat(type.GetConstructors(all)))
             {
-                if (m.GetMethodBody()?.GetILAsByteArray() is not { } il) continue;
-                scanned++;
-                foreach (var x in Walk(il))
+                try
                 {
-                    if (x.Op.OperandType is not (OperandType.InlineMethod or OperandType.InlineTok)) continue;
-                    if (watched.TryGetValue(BitConverter.ToInt32(il, x.OperandAt), out var member)) lines.Add($"{Caller(m)} -> {member}");
+                    var body = m.GetMethodBody();
+                    if (body?.GetILAsByteArray() is not { } il) continue;
+                    _ = body.LocalVariables.Count;
+                    var typeArgs = m.DeclaringType is { IsGenericType: true } dt ? dt.GetGenericArguments() : null;
+                    var methodArgs = m.IsGenericMethod ? m.GetGenericArguments() : null;
+                    foreach (var x in Walk(il))
+                        if (x.Op.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineType or OperandType.InlineTok)
+                            try { m.Module.ResolveMember(BitConverter.ToInt32(il, x.OperandAt), typeArgs, methodArgs); }
+                            catch (Exception e) { missing.Add(e.Message); }
+                }
+                catch (Exception e)
+                {
+                    missing.Add($"{type.Name}.{m.Name}: {e.Message}");
                 }
             }
-        return [.. lines];
-    }
-
-    /// <summary>What differs between the running game's reader list and <paramref name="expected"/>, or null when they are the same.</summary>
-    public static string? ReadersDiffer(IReadOnlyList<string> expected) => ReadersDiffer(Readers, expected);
-
-    /// <summary>What differs between <paramref name="now"/> and <paramref name="expected"/>, or null when they are the same.</summary>
-    public static string? ReadersDiffer(IReadOnlyList<string> now, IReadOnlyList<string> expected)
-    {
-        if (now.SequenceEqual(expected)) return null;
-        var added = now.Except(expected).ToList();
-        var gone = expected.Except(now).ToList();
-        return $"the methods that run the work step differ ({added.Count} new{(added.Count > 0 ? ": " + string.Join("; ", added.Take(3)) : "")}"
-            + $"{(added.Count > 3 ? "; ..." : "")}, {gone.Count} gone{(gone.Count > 0 ? ": " + string.Join("; ", gone.Take(3)) : "")}{(gone.Count > 3 ? "; ..." : "")})";
-    }
-
-    #endregion
-
-    #region Cost
-
-    /// <summary>What the gate measured so far and the time it took: for the log line at start.</summary>
-    public static string Cost()
-    {
-        lock (s_lock)
-        {
-            double ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
-            return $"version gate: {s_printed} methods fingerprinted in {ms(s_printTicks).ToString("0.0", CultureInfo.InvariantCulture)} ms, "
-                + $"{s_scanned} methods scanned for the reader list ({s_readers?.Length ?? 0} lines) in "
-                + $"{ms(s_readerTicks).ToString("0.0", CultureInfo.InvariantCulture)} ms";
+            foreach (var nested in type.GetNestedTypes(all)) Check(nested);
         }
+        foreach (var type in types)
+            try { Check(type); }
+            catch (Exception e) { missing.Add($"{type.Name}: {e.Message}"); }
+        return missing.Count == 0 ? null : string.Join("; ", missing.Take(3)) + (missing.Count > 3 ? $"; and {missing.Count - 3} more" : "");
     }
 
     #endregion

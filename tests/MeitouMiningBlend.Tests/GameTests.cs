@@ -26,8 +26,9 @@ static class GameTests
         ("game: other experience (combat, building, a Strength gain from anything but work) is untouched", OtherExperienceUntouched),
         ("game: the blend off and at 100 % Strength equal the game's own values and world hash, byte for byte", OffIsTheGame),
         ("game: eight workers at eight hand mines: the same world hash on 1 and 4 threads", Threads),
-        ("game: a speed handed in that is not the game's single-skill value is kept and counted as a fault", SpeedCheckKeepsGameValue),
-        ("game: three faults turn the blend off for the session, with a notice", ThreeFaults),
+        ("game: a speed handed in that is not the game's single-skill value is multiplied, so what was added to it stays", SpeedCheckKeepsGameValue),
+        ("game: no experience is added unless the game's own came first, and never twice", NoOwnGain),
+        ("game: three faults turn off only the part that failed, both parts turn the blend off, with a notice", ThreeFaults),
     ];
 
     static BlendTuning At(float share) => new(true, share);
@@ -173,8 +174,8 @@ static class GameTests
         c.That(n > 20 && ok == n, $"30 % / 70 % parts, adding up exactly ({n} ticks)", ok.ToString());
     }
 
-    static readonly MethodInfo TownOperate = Targets.Find(new TargetSpec(typeof(ProductionSystem), "TownOperate",
-        ["World", "Int32", "CharacterCold", "Machine", "Single"], false))!;
+    static readonly MethodInfo TownOperate = Targets.Check(new TargetSpec(typeof(ProductionSystem), "TownOperate",
+        [typeof(World), typeof(int), typeof(CharacterCold), typeof(Machine), typeof(float)], false)).Method!;
 
     static void TownWorkers(Checks c)
     {
@@ -338,53 +339,54 @@ static class GameTests
 
     static void SpeedCheckKeepsGameValue(Checks c)
     {
-        var stepType = typeof(MiningBlendLayer).GetNestedType("Step", BindingFlags.NonPublic)!;
-        var stepField = typeof(MiningBlendLayer).GetField("t_step", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var prefix = typeof(MiningBlendLayer).GetMethod("ProduceStepPrefix", BindingFlags.NonPublic | BindingFlags.Static)!;
-        using var rig = new GameRig([GameRig.StrengthMine], At(50));
+        c.Same(Blend.Speed(40), MiningBlendLayer.Blended(Blend.Speed(20), 20, 40, out bool expected), "the game's own value at 20 becomes the blend's");
+        c.That(expected, "as expected");
+        float s = Blend.Speed(20) * 1.25f;
+        float scaled = MiningBlendLayer.Blended(s, 20, 40, out expected);
+        c.That(!expected && MathF.Abs(scaled - Blend.Speed(40) * 1.25f) < 1e-5f, "a speed another mod raised by a quarter: the blend's, still a quarter higher", scaled.ToString("R"));
+        c.Same(0f, MiningBlendLayer.Blended(0, 20, 40, out _), "no speed stays none");
+        c.That(MiningBlendLayer.Blended(1, 0, 100, out _) < 3 && MiningBlendLayer.Blended(1, 100, 0, out _) > 0.3f, "never more than about three times or less than a third");
+    }
+
+    /// <summary>The experience only follows the game's own: without the game's gain after the step, nothing is added; one that comes is split once.</summary>
+    static void NoOwnGain(Checks c)
+    {
+        using var rig = new GameRig([GameRig.StoneMine], At(50));
         var worker = rig.Add(0, 20, 60);
         rig.World.RunTick();
-        var m = rig.Production.Ensure(rig.World, rig.World.Buildings.Find(rig.Sites[0])!)!;
         var cold = rig.Cold(worker);
-        long faults = MiningBlendLayer.Faults, mismatches = MiningBlendLayer.Mismatches;
-
-        object Step(Machine at, StatsEnumerated own) => Activator.CreateInstance(stepType, [rig.Production, rig.World, cold, at, worker, 0.5f, own])!;
-        float Run(float s, Machine? at = null, StatsEnumerated own = StatsEnumerated.Strength)
-        {
-            at ??= m;
-            stepField.SetValue(null, Step(at, own));
-            object[] args = [at, s];
-            prefix.Invoke(null, args);
-            stepField.SetValue(null, null);
-            return (float)args[1];
-        }
-
-        c.Same(0.123f, Run(0.123f), "a speed that is not the game's value is kept");
-        c.That(MiningBlendLayer.Faults == faults + 1 && MiningBlendLayer.Mismatches == mismatches + 1, "and counted as a fault");
-        c.Same(Blend.Speed(40), Run(Blend.Speed(20)), "the game's own value at 20/60 becomes the blend's");
-        // A Labouring job: the check uses the job's own skill (Labouring 60), and a Strength value there is not the game's.
-        c.Same(Blend.Speed(40), Run(Blend.Speed(60), m, StatsEnumerated.Labouring), "Labouring job: the game's own value (Labouring) becomes the blend's");
-        c.Same(Blend.Speed(20), Run(Blend.Speed(20), m, StatsEnumerated.Labouring), "Labouring job: a Strength-based speed is kept");
-        c.That(MiningBlendLayer.Faults == faults + 2 && MiningBlendLayer.Mismatches == mismatches + 2, "and counted");
-        c.That(MiningBlendLayer.Running, "two faults do not turn the blend off");
-        MiningBlendLayer.ResetFaultsForTests();
+        var m = rig.Production.Ensure(rig.World, rig.World.Buildings.Find(rig.Sites[0])!)!;
+        var step = Targets.Check(Targets.WorkStep).Method!;
+        object?[] Args() => [.. step.GetParameters().Select(p => p.ParameterType == typeof(World) ? rig.World : p.ParameterType == typeof(int) ? worker.Slot
+            : p.ParameterType == typeof(CharacterCold) ? cold : p.ParameterType == typeof(Machine) ? m : p.ParameterType == typeof(float) ? 0.05f
+            : p.ParameterType == typeof(int[]) ? new int[64] : (object?)null)];
+        for (int i = 0; i < 50; i++) step.Invoke(rig.Production, Args());
+        c.Same(20f, cold.Stats!.Stored(StatsEnumerated.Strength), "50 work steps without the game's own gain: no Strength added");
+        c.Same(60f, cold.Stats!.Stored(StatsEnumerated.Labouring), "and no Labouring");
+        var own = new ExperienceGain(rig.World.Tick, worker, StatsEnumerated.Labouring, 0.01f, ExperienceSource.Work);
+        c.Same(0.005f, MiningBlendLayer.Scale(own), "the game's own gain then comes: its half");
+        c.That(cold.Stats!.Stored(StatsEnumerated.Strength) > 20, "and the Strength half is given");
+        float once = cold.Stats!.Stored(StatsEnumerated.Strength);
+        c.Same(0.01f, MiningBlendLayer.Scale(own), "a second gain is as it came");
+        c.Same(once, cold.Stats!.Stored(StatsEnumerated.Strength), "and nothing more is added");
+        c.That(cold.SkillInUse == StatsEnumerated.Labouring, "the skill in use is the job's own", cold.SkillInUse.ToString());
     }
 
     static void ThreeFaults(Checks c)
     {
         MiningBlendLayer.ResetFaultsForTests();
-        for (int k = 0; k < MiningBlendLayer.FaultLimit; k++) MiningBlendLayer.Fault("a test", "fault " + k);
-        c.That(!MiningBlendLayer.Running && MiningBlendLayer.State.State == LayerState.Faulted, "three faults: off", MiningBlendLayer.State.State.ToString());
-        var notice = Ui.Texts.Notice(MiningBlendLayer.State.State);
-        c.That(notice is not null && notice.Contains("turned off after 3 faults") && notice.Contains("base game"), "the fault notice", notice);
-        string row = Ui.Texts.Row(MiningBlendLayer.State, At(50), MiningBlendLayer.Jobs, MiningBlendLayer.Faults);
-        c.That(row == "Off: turned off after 3 faults", "the row says off", row);
-
-        // Off after the faults: a hand mine is the game's again.
+        for (int k = 0; k < MiningBlendLayer.FaultLimit; k++) MiningBlendLayer.Fault(MiningBlendLayer.Xp, "a test", "fault " + k);
+        c.That(MiningBlendLayer.Speed.On && !MiningBlendLayer.Xp.On && MiningBlendLayer.Xp.Faulted, "three faults of one part: only that part off");
+        var notice = Ui.Texts.Notice(MiningBlendLayer.Parts);
+        c.That(notice is not null && notice.Contains("experience split off, because it kept failing"), "the fault notice", notice);
         var (rig, w) = Working(GameRig.StrengthMine, At(50), 20, 60, 60);
-        c.That(Bits(rig.Cold(w).Stats!.Stored(StatsEnumerated.Labouring)) == Bits(60f), "no Labouring trained while off");
+        c.That(Bits(rig.Cold(w).Stats!.Stored(StatsEnumerated.Labouring)) == Bits(60f), "no Labouring trained while the experience part is off");
         rig.Dispose();
+        for (int k = 0; k < MiningBlendLayer.FaultLimit; k++) MiningBlendLayer.Fault(MiningBlendLayer.Speed, "a test", "fault " + k);
+        c.That(!MiningBlendLayer.Running && MiningBlendLayer.State.State == LayerState.Faulted, "both: off", MiningBlendLayer.State.State.ToString());
+        string row = Ui.Texts.Row(MiningBlendLayer.State, At(50), MiningBlendLayer.Jobs, MiningBlendLayer.Faults);
+        c.That(row == "Off: turned off after 6 faults", "the row says off", row);
         MiningBlendLayer.ResetFaultsForTests();
-        c.That(MiningBlendLayer.Running, "the tests turn it back on");
+        c.That(MiningBlendLayer.Speed.On && MiningBlendLayer.Xp.On, "the tests turn it back on");
     }
 }

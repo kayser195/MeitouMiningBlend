@@ -126,8 +126,8 @@ static class JobTests
         }
     }
 
-    static readonly MethodInfo TownOperate = Targets.Find(new TargetSpec(typeof(ProductionSystem), "TownOperate",
-        ["World", "Int32", "CharacterCold", "Machine", "Single"], false))!;
+    static readonly MethodInfo TownOperate = Targets.Check(new TargetSpec(typeof(ProductionSystem), "TownOperate",
+        [typeof(World), typeof(int), typeof(CharacterCold), typeof(Machine), typeof(float)], false)).Method!;
 
     /// <summary>A worker's 60 work steps at <paramref name="record"/> through TownOperate (which runs the work step whatever the power).</summary>
     static string TownTrace(string record, BlendTuning? tuning, out int noted)

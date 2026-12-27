@@ -10,8 +10,8 @@ static class WorkshopTests
     /// <summary>The mod's Workshop item; with another id (or 0) FCS would not update it.</summary>
     const string WorkshopId = "3863276862";
 
-    /// <summary>The .mod header version of 1.0.0, the first release.</summary>
-    const int HeaderVersion = 1;
+    /// <summary>The .mod header version of 1.1.0.</summary>
+    const int HeaderVersion = 2;
 
     /// <summary>The description's own limit, a margin under <see cref="MaxHeaderString"/>.</summary>
     const int MaxDescription = 7700;
@@ -25,9 +25,9 @@ static class WorkshopTests
     public static readonly (string Name, Action<Checks> Run)[] All =
     [
         ("workshop: the .mod is an FCS type 17 header FCS can read: every text under 8,000 bytes, the description under 7,700", ModHeader),
-        ("workshop: the description says what it does, what it needs and what it does on unknown versions", Description),
+        ("workshop: the description says what it does, what it needs and what it does after an update", Description),
         ("workshop: the .info names the mod, its title and its Workshop id; the picture is there", Info),
-        ("workshop: meitou.json, the assembly and the build output agree on 1.0.0 and 0.49.1; MIT licence", Versions),
+        ("workshop: meitou.json, the assembly and the build output agree on 1.1.0 and 0.49.1; MIT licence", Versions),
     ];
 
     static string Folder()
@@ -110,7 +110,7 @@ static class WorkshopTests
         var (_, strings, _) = Header(File.ReadAllBytes(Path.Combine(Folder(), Name + ".mod")));
         string d = strings.First(s => s.Name == "description").Text;
         foreach (var must in new[] { "Strength and Labouring together, half and half", "needs no other mod", "Drills and other powered mines", "Hard labor uses strength",
-            "Requires MeitouClient 0.49.1", "turns itself off with a notice", "mining works as it does without the mod", "every player needs the mod" })
+            "Requires MeitouClient 0.49.1", "the mod stays on", "turn off, with a notice", "every player needs the mod" })
             c.That(d.Contains(must, StringComparison.Ordinal), $"the description says \"{must}\"");
     }
 
@@ -128,7 +128,7 @@ static class WorkshopTests
         using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(Folder(), "meitou.json")));
         var root = json.RootElement;
         string version = typeof(MiningBlendMod).Assembly.GetName().Version!.ToString(3);
-        c.That(version == "1.0.0" && root.GetProperty("version").GetString() == version, "meitou.json and the assembly: 1.0.0");
+        c.That(version == "1.1.0" && root.GetProperty("version").GetString() == version, "meitou.json and the assembly: 1.1.0");
         c.That(root.GetProperty("id").GetString() == Name && root.GetProperty("entry").GetString() == "MeitouMiningBlend.MiningBlendMod"
             && root.GetProperty("assemblies")[0].GetString() == Name + ".dll", "id, entry, assembly");
         c.That(root.GetProperty("gameVersion").GetString() == ">=0.49.1", "gameVersion >=0.49.1");

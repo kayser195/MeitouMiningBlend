@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+The mod no longer turns itself off when MeitouClient is updated.
+
+- A new version or changed code only gives a log line. The mining speed and the experience split are now two parts; one turns off, alone and
+  with a notice, only when a method it hooks into is gone or no longer fits, or its code fails three times.
+- The hooked methods are found by name and by the values the mod needs. The speed is multiplied when the game's own is not the expected one, and
+  the second skill's experience is added only after the game's own.
+- The settings page no longer mentions the KPAF setting that KPAF 0.2.3 removed.
+- Tested on MeitouClient 0.49.1, 0.50.0 and 0.52.0. Settings and game results are unchanged. `.mod` header version 2.
+
 ## 1.0.0 (2026-12-25)
 
 First release, for MeitouClient 0.49.1. Works by itself; KPAF is not needed.

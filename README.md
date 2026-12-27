@@ -81,7 +81,8 @@ Settings take effect at once. Nothing is written into saves, so the mod can be a
 
 ## Requirements
 
-- MeitouClient **0.49.1** (code-mod API 10). The mod is built and tested for that version only (see the version check below).
+- MeitouClient **0.49.1** or later (code-mod API 10). Tested on 0.49.1, 0.50.0 and 0.52.0. The mod stays on when MeitouClient is updated (see
+  *Updates* below).
 - No other mod.
 - To build: the .NET 11 SDK and an installed MeitouClient 0.49.1 (`~/.local/share/Meitou/versions/0.49.1`; otherwise pass
   `-p:MeitouGameDir=<folder>`).
@@ -105,34 +106,24 @@ compiled into Debug builds only.
 The `.info`, `.img` and `.mod` are the Workshop item's own (item 3863276862). The `.info` carries that id, so FCS updates the item instead of
 making a new one. `tools/description.txt` holds the same description as the `.mod`.
 
-## The version check, and its limit
+## What it patches, and MeitouClient updates
 
 The mod changes the inside of two game methods with Harmony:
 
 - `ProductionSystem.WorkStep`: prefix, postfix and finalizer;
 - `ProductionSystem.ProduceStep`: prefix.
 
-It also calls the game's own `OperatingXp` and `Effective`, and matches a running machine by the building id and job that
-`MachineData.From` sets. It is safe only where all of these behave as in the version it was checked against.
+It also calls the game's own `OperatingXp`.
 
-So, once at start, the mod reads the IL of **13 game methods** and makes a fingerprint of each: the two it patches, the methods it calls, the
-callers it relies on, and `MachineData.From`. It also lists every method in the game that calls `WorkStep`, `ProduceStep`, `OperatingXp` or
-`Effective`. This is the same canonical fingerprint check as MeitouPathfinding 2.1.1. Both must equal MeitouClient 0.49.1's exactly.
+**Updates (1.1.0).** A new MeitouClient version, or changed code in these methods, turns nothing off; it only gives a log line. Until 1.0.0 the
+mod compared 13 whole methods with 0.49.1's and turned itself off at any difference.
 
-- **Same fingerprints:** the mod installs. A later MeitouClient release whose methods have not changed keeps working without an update.
-- **Anything else** (an older version, or a newer one in which any of these methods changed): **the mod installs nothing**. It shows a short
-  notice naming the MeitouClient version and the mod version, and the status row says so. Hard labour then works as in the base game (one
-  skill per job) until an updated MeitouMiningBlend is out.
-- **At run time:** if a patch fails to install, or the speed patch finds that the work step's speed is not the game's value for the job's own
-  skill, the mod leaves the game's own value alone, logs it once and counts it. Three faults turn it off for the session.
-
-**The honest limit:** the production methods changed in 1 of the last 2 MeitouClient releases checked:
-
-- 0.47.1 to 0.48.0: no change;
-- 0.48.0 to 0.49.1: `WorkStep` changed, and `ProduceStep` gained a parameter.
-
-Expect the mod to need an update after roughly every other MeitouClient release. Until the update is out it turns itself off safely; it
-never runs on code it has not checked.
+- **Found by name.** The three methods are looked up by name and by the values the mod needs of them, wherever they stand in the parameters.
+- **Two parts, each on its own.** The mining speed needs `WorkStep` and `ProduceStep`; the experience split needs `WorkStep` and
+  `OperatingXp`. If one is gone, that part stays off, with a notice, and the other runs on.
+- **The game's own values lead.** When the game's speed is not the one the mod expects, the mod multiplies it by what the blend adds instead of
+  replacing it. The second skill's experience is added only after the game's own has arrived, so none is given that the game would not give.
+- **At run time** three faults in one part turn that part off for the session, with a notice.
 
 **Why `OperatingXp` is not patched:** its IL is 70 bytes, too small to patch reliably. The game runs with tiered compilation off, and a
 caller may inline a small method, so the patch could be skipped. Instead the mod calls `OperatingXp` itself for the added skill. It scales
@@ -160,7 +151,7 @@ either way.
 Build with `~/.dotnet/dotnet build tests/MeitouMiningBlend.Tests -c Debug`. Then run
 `cd tests/MeitouMiningBlend.Tests/bin/Debug/net11.0 && ~/.dotnet/dotnet MeitouMiningBlend.Tests.dll`. This is a console runner whose exit
 code is the number of failed checks. Do not use the apphost, and do not build with `-o` into another folder. One test reads the real base
-game data, so set `KENSHI_PATH`. The runner works on MeitouClient 0.49.1 and checks:
+game data, so set `KENSHI_PATH`. The runner works on MeitouClient 0.49.1 and later and checks:
 
 - **Speed:** Strength jobs and base-game Labouring jobs (iron, stone, copper) at several Strength/Labouring pairs and at 0 %, 50 % and 100 %.
   The run uses a real world with the game's ProductionSystem. Each job is bitwise the game's at its own end (0 % for a Labouring job, 100 % for
@@ -177,8 +168,9 @@ game data, so set `KENSHI_PATH`. The runner works on MeitouClient 0.49.1 and che
   listed above.
 - **Patches:** every patch is actually hit, at a Strength mine and at a base-game mine (the test fails if a hook never runs).
 - **Hash and threads:** each job kind, off and at its own end, equals the game's world hash. The world hash is the same on 1 and 4 threads.
-- **Faults:** the speed check for both kinds keeps the game's value, and three faults turn the mod off.
-- **Version gate:** an unknown fingerprint turns the mod off, and the notice names both versions. Changes to the reader list are also caught.
+- **Faults:** the speed check for both kinds keeps the game's value, and three faults turn off only the part that failed.
+- **Updates:** changed code keeps both parts on; a method that is gone turns off only the part that needs it, and the notice says so.
+- **Added experience:** none without the game's own, and never twice.
 - **Settings:** the settings pass the game's own settings reader. The command codec and the host-only rule work. Every status row fits the
   page.
 - **Workshop files:** the `.mod` header (every text at most 8,000 bytes, description at most 7,700) and the `.info`, `.img`, versions and

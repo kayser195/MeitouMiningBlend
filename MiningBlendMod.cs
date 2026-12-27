@@ -9,9 +9,9 @@ namespace MeitouMiningBlend;
 
 /// <summary>
 /// Hand mining uses and trains Strength and Labouring half and half (the share adjustable), by itself: the base game's hand mines (Labouring)
-/// and those a mod such as KPAF 0.2.2's "Hard labor uses strength" puts on Strength (<see cref="JobTable"/>); drills are not hand mines. Two Harmony patches on the
-/// game's production code and an experience filter (<see cref="MiningBlendLayer"/>), behind a version gate that installs them only on the
-/// checked MeitouClient (0.49.1's canonical fingerprints); the host's settings sent to every player (<see cref="BlendLink"/>).
+/// and those a mod puts on Strength (<see cref="JobTable"/>); drills are not hand mines. Two Harmony hooks in the game's production code and an
+/// experience filter (<see cref="MiningBlendLayer"/>), which stay on when MeitouClient updates and turn off only the part whose hook no longer
+/// fits; the host's settings sent to every player (<see cref="BlendLink"/>).
 /// </summary>
 public sealed class MiningBlendMod : IMod
 {
@@ -22,9 +22,17 @@ public sealed class MiningBlendMod : IMod
         var group = context.AddSettings(settings);
 
         MiningBlendLayer.Install(context.Harmony, context.Log);
-        context.Log($"{Gate.Cost()} (MeitouClient {Gate.GameVersion}).");
 
-        var jobs = JobTable.From(context.Data);
+        JobTable jobs;
+        try
+        {
+            jobs = JobTable.From(context.Data);
+        }
+        catch (Exception e)
+        {
+            jobs = JobTable.Empty;
+            context.Log($"the hand mines could not be read from the game data, nothing blends: {e.GetType().Name}: {e.Message}");
+        }
         MiningBlendLayer.Jobs = jobs;
         var worlds = new WorldCounter();
         context.RegisterCommand("mining-blend", new BlendTuningCodec(), BlendLink.Allow);

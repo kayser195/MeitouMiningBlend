@@ -23,9 +23,9 @@ In Mod Settings you can turn the blend on or off and change the Strength share (
 
 [h2]Good to know[/h2]
 [list]
-[*][b]After a MeitouClient update:[/b] the mod checks the game code it relies on. If that code has changed, the mod turns itself off with a notice and mining works as it does without the mod, until I update it. If the code is the same, it keeps working.
+[*][b]After a MeitouClient update:[/b] the mod stays on. Only if the game no longer has something it hooks into does the affected half (speed or experience) turn off, with a notice, and that half then works as in the base game until I update the mod.
 [*]A miner with high Labouring but low Strength will mine more slowly at first, until their Strength catches up.
-[*][b]Kenshi Patches and Fixes Meitou:[/b] the two mods work together, with its "Hard labor uses strength" setting on or off. That setting will be removed from Patches and Fixes in version 0.2.3, and this mod takes its place.
+[*][b]Kenshi Patches and Fixes Meitou:[/b] the two mods work together. This mod takes the place of its old "Hard labor uses strength" setting, which was removed in version 0.2.3.
 [*][b]Multiplayer:[/b] every player needs the mod. The host's settings apply to everyone.
 [/list]
 

@@ -6,14 +6,6 @@ using MeitouMiningBlend.Tests;
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
-// "print-known <file>": writes Engine/KnownPrints.cs from the running MeitouClient (0.49.1).
-if (args.Length == 2 && args[0] == "print-known")
-{
-    File.WriteAllText(args[1], KnownWriter.Write());
-    Console.WriteLine($"wrote {args[1]} for MeitouClient {Gate.GameVersion}");
-    return 0;
-}
-
 var checks = new Checks();
 
 // The refusal tests run first, while nothing is patched; then the layer is installed for the rest, as the game does at start.

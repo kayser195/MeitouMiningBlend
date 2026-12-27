@@ -8,7 +8,8 @@ using MeitouMiningBlend.Sim;
 
 namespace MeitouMiningBlend.Engine;
 
-/// <summary>The layer's state: Active (installed, follows the world's tuning), Refused (unknown version or a patch failed), Faulted (3 faults).</summary>
+/// <summary>The layer's state: Active (at least one part runs, following the world's tuning), Refused (no part could be installed), Faulted (every
+/// part turned off while running).</summary>
 public enum LayerState
 {
     NotInstalled,
@@ -17,60 +18,114 @@ public enum LayerState
     Faulted,
 }
 
+/// <summary>One part of the blend, on or off by itself (1.1.0): the speed, or the experience.</summary>
+public sealed class BlendPart(string name)
+{
+    volatile bool _on;
+    long _faults;
+
+    /// <summary>"mining speed" or "experience split", as the notice names it.</summary>
+    public string Name { get; } = name;
+
+    /// <summary>Whether the part runs.</summary>
+    public bool On => _on;
+
+    /// <summary>Why it does not run, or null.</summary>
+    public string? Why { get; private set; }
+
+    /// <summary>Whether it ran and was turned off by faults (else it was left out at start).</summary>
+    public bool Faulted { get; private set; }
+
+    /// <summary>Its faults so far.</summary>
+    public long Faults => Interlocked.Read(ref _faults);
+
+    internal void Start() => (_on, Why, Faulted) = (true, null, false);
+
+    internal void LeaveOut(string why) => (_on, Why, Faulted) = (false, why, false);
+
+    internal void TurnOff(string why) => (_on, Why, Faulted) = (false, why, true);
+
+    internal void Pause(bool on) => _on = on;
+
+    internal long Count() => Interlocked.Increment(ref _faults);
+
+    internal void ClearFaults() => Interlocked.Exchange(ref _faults, 0);
+}
+
 /// <summary>
 /// The blend: hand mining works at the blended skill and its experience is split between Strength and Labouring. A hand-mining job uses one
-/// skill in the data, the job's own (<see cref="JobTable"/>: Labouring in the base game, Strength with KPAF 0.2.2's "Hard labor uses strength");
-/// the other skill is the one the blend adds.
+/// skill in the data, the job's own (<see cref="JobTable"/>: Labouring in the base game, Strength where a mod puts it there); the other skill is
+/// the one the blend adds. Two parts, each installed, checked and turned off by itself:
 /// <list type="bullet">
-/// <item><b>Speed</b>: ProductionSystem.WorkStep's prefix notes a hand-mining step of a world whose tuning blends that job (thread-static); the
-/// prefix of ProduceStep, which the work step calls with its speed <c>s</c>, replaces <c>s</c> by the speed of the blended skill (Strength share
-/// x Strength + the rest x Labouring), but only when <c>s</c> is bit for bit the game's value for the job's own skill
-/// (Lerp(0.5, 1.4, Effective(own) / 100)); otherwise it leaves it and counts a fault.</item>
-/// <item><b>Experience</b>: WorkStep's postfix runs the game's own operating experience (ProductionSystem.OperatingXp) for the added skill, its
-/// gain scaled to that skill's share by the experience filter (<see cref="BlendSystem"/>); the caller's own operating experience right after
-/// the work step (WorkMachine, TownOperate) then gives the job's own skill, scaled to its share. Each mark is used once, for that worker, skill
-/// and tick only. OperatingXp itself is not patched: at 70 bytes of IL the JIT may inline it into its callers, which would skip a patch.</item>
+/// <item><b>Speed</b>: a prefix of ProductionSystem.WorkStep notes a hand-mining step of a world whose tuning blends that job (thread-static); a
+/// prefix of ProduceStep, which the work step calls with its speed, gives the speed of the blended skill (Strength share x Strength + the rest x
+/// Labouring) in place of the game's for the job's own skill. When the speed handed in is not the one the blend expects (the game's formula
+/// changed, or another mod changed it), it is multiplied by blended speed / own speed instead, so whatever was added to it stays.</item>
+/// <item><b>Experience</b>: the work step's postfix marks the worker; when the game's own gain for the job's own skill then reaches the experience
+/// filter (<see cref="BlendSystem"/>), it is scaled to its share, and only then is the game's operating experience (ProductionSystem.OperatingXp) run
+/// once more for the added skill, scaled to its share. If the game's own gain never comes, nothing is added: the blend cannot give more
+/// experience than the game does. Each mark is used once, for that worker, skill and tick only.</item>
 /// </list>
-/// Every patch does nothing until a world's tuning blends; on an unknown MeitouClient nothing is patched.
+/// Every hook does nothing until a world's tuning blends. A new MeitouClient version stays on (1.1.0): a part is left out only when a method it
+/// hooks or a member it uses is gone or no longer fits, or a hook cannot be installed, and turned off only after <see cref="FaultLimit"/> faults.
 /// </summary>
 public static class MiningBlendLayer
 {
-    /// <summary>Faults that turn the layer off for the session.</summary>
+    /// <summary>Faults that turn a part off for the session.</summary>
     public const int FaultLimit = 3;
 
-    static volatile bool s_on;
+    /// <summary>Blended steps without one split gain after which the log says the experience is the game's own.</summary>
+    const long SplitPatience = 2000;
+
+    /// <summary>The speed part.</summary>
+    public static BlendPart Speed { get; } = new("mining speed");
+
+    /// <summary>The experience part.</summary>
+    public static BlendPart Xp { get; } = new("experience split");
+
+    /// <summary>Both parts.</summary>
+    public static IReadOnlyList<BlendPart> Parts { get; } = [Speed, Xp];
+
     static bool s_installed;
-    static LayerState s_state = LayerState.NotInstalled;
-    static string? s_why;
     static Action<string> s_log = _ => { };
-    static long s_faults, s_steps, s_mismatches;
-    static int s_faultLogged;
+    static long s_steps, s_splits, s_rescaled;
+    static int s_faultLogged, s_rescaleLogged, s_splitLogged;
     static string? s_lastFault;
 
     static Action<ProductionSystem, World, CharacterCold, int, float>? s_operatingXp;
-    static Func<CharacterCold, StatsEnumerated, float>? s_effective;
-    static Func<float, float, float, float>? s_lerp;
 
-    /// <summary>The state and why it is not Active.</summary>
-    public static (LayerState State, string? Why) State => (s_state, s_why);
+    /// <summary>Where the hooks' values are among the arguments of the game's methods (found by type, so other parameters may come and go).</summary>
+    static int s_world, s_slot, s_cold, s_machine, s_dt, s_stepMachine, s_speed;
 
-    /// <summary>Whether the layer was refused at start because this MeitouClient's methods are not 0.49.1's (the notice's case).</summary>
-    public static bool UnknownVersion { get; private set; }
+    /// <summary>The state and why it is not Active: one part running is Active.</summary>
+    public static (LayerState State, string? Why) State
+    {
+        get
+        {
+            if (!s_installed) return (LayerState.NotInstalled, null);
+            if (Running) return (LayerState.Active, null);
+            string why = string.Join("; ", Parts.Select(p => $"{p.Name}: {p.Why}"));
+            return (Parts.Any(p => p.Faulted) ? LayerState.Faulted : LayerState.Refused, why);
+        }
+    }
 
-    /// <summary>Whether the layer runs (installed and not faulted).</summary>
-    public static bool Running => s_on;
+    /// <summary>Whether any part runs.</summary>
+    public static bool Running => Speed.On || Xp.On;
 
-    /// <summary>The checks made at install.</summary>
+    /// <summary>The look-ups made at install.</summary>
     public static IReadOnlyList<TargetCheck> Checks { get; private set; } = [];
 
-    /// <summary>Faults so far (patch failures, failed speed checks, exceptions caught in the patches).</summary>
-    public static long Faults => Interlocked.Read(ref s_faults);
+    /// <summary>Faults so far, of both parts.</summary>
+    public static long Faults => Speed.Faults + Xp.Faults;
 
     /// <summary>Hand-mining steps blended so far.</summary>
     public static long Steps => Interlocked.Read(ref s_steps);
 
-    /// <summary>Speed checks that failed so far (each also a fault).</summary>
-    public static long Mismatches => Interlocked.Read(ref s_mismatches);
+    /// <summary>Steps whose own gain came and was split so far.</summary>
+    public static long Splits => Interlocked.Read(ref s_splits);
+
+    /// <summary>Steps whose speed was not the one expected, and was multiplied instead.</summary>
+    public static long Rescaled => Interlocked.Read(ref s_rescaled);
 
     /// <summary>The last fault in words, or null.</summary>
     public static string? LastFault => s_lastFault;
@@ -88,22 +143,17 @@ public static class MiningBlendLayer
         public readonly Machine Machine = m;
         public readonly CharacterId Who = who;
         public readonly float W = w;
+        public long Tick;
+        public float Dt;
     }
 
     [ThreadStatic] static Step? t_step;
 
-    /// <summary>The added skill's gain the postfix runs now on this thread (the Strength share; its skill).</summary>
-    [ThreadStatic] static bool t_xpSet;
-    [ThreadStatic] static CharacterId t_xpWho;
-    [ThreadStatic] static StatsEnumerated t_xpSkill;
-    [ThreadStatic] static float t_xpShare;
+    /// <summary>The step whose own gain, given by the game right after it, is to be split.</summary>
+    [ThreadStatic] static Step? t_pending;
 
-    /// <summary>The job's own skill's gain that the caller's own operating experience gives right after the work step.</summary>
-    [ThreadStatic] static bool t_pendSet;
-    [ThreadStatic] static CharacterId t_pendWho;
-    [ThreadStatic] static StatsEnumerated t_pendSkill;
-    [ThreadStatic] static long t_pendTick;
-    [ThreadStatic] static float t_pendShare;
+    /// <summary>The step whose added gain runs now on this thread.</summary>
+    [ThreadStatic] static Step? t_adding;
 
     static JobTable s_jobs = JobTable.Empty;
 
@@ -134,223 +184,289 @@ public static class MiningBlendLayer
     // ---- install ----
 
     /// <summary>
-    /// Installs the patches for the session when the running MeitouClient's targets are exactly 0.49.1's (<see cref="Targets.Resolve"/>);
-    /// otherwise patches nothing and the layer stays off (a notice in the log and on the settings page).
+    /// Installs the parts whose methods and members the running MeitouClient has. <paramref name="targets"/>: other look-ups (tests).
     /// </summary>
-    public static void Install(Harmony harmony, Action<string>? log = null, IReadOnlyDictionary<string, string>? prints = null,
-        IReadOnlyList<string>? readers = null)
+    public static void Install(Harmony harmony, Action<string>? log = null, IReadOnlyDictionary<TargetSpec, TargetSpec>? targets = null)
     {
         if (log is not null) s_log = log;
         if (s_installed) return;
         s_installed = true;
-
-        var (checks, problem) = Targets.Resolve(prints, readers);
-        Checks = checks;
-        if (problem is not null)
-        {
-            UnknownVersion = true;
-            Refuse(problem);
-            return;
-        }
-
-        MethodInfo Of(TargetSpec s) => checks.First(c => c.Spec == s).Method!;
-        var patched = new List<MethodInfo>();
         try
         {
-            s_operatingXp = AccessTools.MethodDelegate<Action<ProductionSystem, World, CharacterCold, int, float>>(Of(Targets.OperatingXp));
-            s_effective = AccessTools.MethodDelegate<Func<CharacterCold, StatsEnumerated, float>>(Of(Targets.Effective));
-            s_lerp = AccessTools.MethodDelegate<Func<float, float, float, float>>(Of(Targets.Lerp));
-
-            var work = Of(Targets.WorkStep);
-            patched.Add(work);
-            harmony.Patch(work, prefix: Hook(nameof(WorkStepPrefix)), postfix: Hook(nameof(WorkStepPostfix)), finalizer: Hook(nameof(WorkStepFinalizer)));
-            var produce = Of(Targets.ProduceStep);
-            patched.Add(produce);
-            harmony.Patch(produce, prefix: Hook(nameof(ProduceStepPrefix)));
+            InstallParts(harmony, targets);
         }
         catch (Exception e)
         {
-            // Take back what was patched: the game runs as without the mod.
-            foreach (var m in patched)
-                try { harmony.Unpatch(m, HarmonyPatchType.All, harmony.Id); } catch { /* nothing more to do */ }
-            Interlocked.Increment(ref s_faults);
-            s_lastFault = $"a patch failed: {e.GetType().Name}: {e.Message}";
-            Refuse(s_lastFault);
+            foreach (var part in Parts) part.LeaveOut($"could not be installed: {e.GetType().Name}: {e.Message}");
+        }
+
+        foreach (var part in Parts.Where(p => !p.On)) s_log($"{part.Name} left out, the game's own is used this session: {part.Why}");
+        if (!Running) return;
+        IReadOnlyList<string> changed;
+        try { changed = Targets.Changed(Checks); } catch (Exception e) { changed = ["unreadable: " + e.GetType().Name]; }
+        s_log($"installed on MeitouClient {Gate.GameVersion}: {string.Join(" and ", Parts.Where(p => p.On).Select(p => p.Name))}; "
+            + (changed.Count == 0 ? $"the game code it hooks is as on {KnownPrints.Version}" : $"the game code it hooks changed since {KnownPrints.Version} ({string.Join(", ", changed)}), and it stays on")
+            + ". It acts when the world's tuning blends.");
+    }
+
+    static void InstallParts(Harmony harmony, IReadOnlyDictionary<TargetSpec, TargetSpec>? targets)
+    {
+        TargetCheck Look(TargetSpec s) => Targets.Check(targets?.GetValueOrDefault(s) ?? s);
+        TargetCheck work = Look(Targets.WorkStep), produce = Look(Targets.ProduceStep), xp = Look(Targets.OperatingXp);
+        Checks = [work, produce, xp];
+        string? both = work.Problem ?? (Gate.MissingMembers(typeof(MiningBlendLayer), typeof(JobTable), typeof(Blend), typeof(BlendSystem)) is { } gone
+            ? "this MeitouClient lacks something the blend uses: " + gone : null);
+        string? speedWhy = both ?? produce.Problem, xpWhy = both ?? xp.Problem;
+        if (speedWhy is not null) Speed.LeaveOut(speedWhy);
+        if (xpWhy is not null) Xp.LeaveOut(xpWhy);
+        if (speedWhy is not null && xpWhy is not null) return;
+
+        var step = work.Method!;
+        (s_world, s_slot, s_cold, s_machine, s_dt) = (Targets.IndexOf(step, typeof(World)), Targets.IndexOf(step, typeof(int)),
+            Targets.IndexOf(step, typeof(CharacterCold)), Targets.IndexOf(step, typeof(Machine)), Targets.IndexOf(step, typeof(float)));
+        try
+        {
+            harmony.Patch(step, prefix: Hook(nameof(WorkStepPrefix)), postfix: Hook(nameof(WorkStepPostfix)), finalizer: Hook(nameof(WorkStepFinalizer)));
+        }
+        catch (Exception e)
+        {
+            Undo(harmony, step);
+            string why = $"the hook could not be installed: {e.GetType().Name}: {e.Message}";
+            Speed.LeaveOut(speedWhy ?? why);
+            Xp.LeaveOut(xpWhy ?? why);
             return;
         }
 
-        (s_state, s_why) = (LayerState.Active, null);
-        s_on = true;
-        s_log($"installed on MeitouClient {Gate.GameVersion} ({checks.Count} methods and the reader list match {KnownPrints.Version}); "
-            + "it acts when the world's tuning blends.");
+        if (speedWhy is null)
+            try
+            {
+                var made = produce.Method!;
+                (s_stepMachine, s_speed) = (Targets.IndexOf(made, typeof(Machine)), Targets.IndexOf(made, typeof(float)));
+                harmony.Patch(made, prefix: Hook(nameof(ProduceStepPrefix)));
+                Speed.Start();
+            }
+            catch (Exception e)
+            {
+                Undo(harmony, produce.Method!);
+                Speed.LeaveOut($"the hook could not be installed: {e.GetType().Name}: {e.Message}");
+            }
+        if (xpWhy is null)
+            try
+            {
+                s_operatingXp = xp.Method!.CreateDelegate<Action<ProductionSystem, World, CharacterCold, int, float>>();
+                Xp.Start();
+            }
+            catch (Exception e)
+            {
+                Xp.LeaveOut($"the game's operating experience cannot be called: {e.GetType().Name}: {e.Message}");
+            }
+        if (!Running) Undo(harmony, step);
+    }
+
+    static void Undo(Harmony harmony, MethodInfo method)
+    {
+        try { harmony.Unpatch(method, HarmonyPatchType.All, harmony.Id); } catch { /* nothing more to do */ }
     }
 
     static HarmonyMethod Hook(string name) => new(typeof(MiningBlendLayer).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!);
 
-    static void Refuse(string why)
+    /// <summary>Counts a fault of <paramref name="part"/>; the first is logged; the third turns that part off for the session. The game's own value
+    /// stays where it happened.</summary>
+    public static void Fault(BlendPart part, string where, string what)
     {
-        (s_state, s_why) = (LayerState.Refused, why);
-        s_on = false;
-        s_log("left out, hand mining uses the one skill its job names this session: " + why);
-    }
-
-    /// <summary>Counts a fault; logged once; the third turns the layer off for the session. The game's own value stays where it happened.</summary>
-    public static void Fault(string where, string what)
-    {
-        long n = Interlocked.Increment(ref s_faults);
+        long n = part.Count();
         s_lastFault = $"{where}: {what}";
         if (Interlocked.Exchange(ref s_faultLogged, 1) == 0) s_log($"fault in {where}: {what} (the game's own value was kept)");
-        if (n < FaultLimit) return;
-        if (s_on) s_log($"turned off for the session: {n} faults, the last in {where}: {what}");
-        s_on = false;
-        (s_state, s_why) = (LayerState.Faulted, $"{n} faults, the last in {where}");
+        if (n >= FaultLimit) TurnOff(part, $"{n} faults, the last in {where}");
     }
 
-    // ---- the patches ----
+    static void TurnOff(BlendPart part, string why)
+    {
+        if (part.On) s_log($"{part.Name} turned off for the session: {why}");
+        part.TurnOff(why);
+    }
+
+    // ---- the hooks ----
 
     /// <summary>Notes a hand-mining step of a world whose tuning blends.</summary>
-    static void WorkStepPrefix(ProductionSystem __instance, World world, int i, CharacterCold cold, Machine m)
+    static void WorkStepPrefix(ProductionSystem __instance, object[] __args)
     {
         t_step = null;
-        t_pendSet = false;
-        if (!s_on) return;
+        t_pending = null;
+        if (!Speed.On && !Xp.On) return;
         try
         {
+            if (__args[s_machine] is not Machine m || __args[s_world] is not World world || __args[s_cold] is not CharacterCold cold) return;
             var kind = Jobs.Of(m.Data);
             if (kind == JobKind.None) return;
             var tuning = BlendSystem.TuningOf(world);
             float w = Blend.Share(tuning.StrengthShare);
             if (!tuning.On || !JobTable.Blends(kind, w)) return;
             var own = kind == JobKind.Strength ? StatsEnumerated.Strength : StatsEnumerated.Labouring;
-            t_step = new Step(__instance, world, cold, m, world.Characters.IdOf(i), w, own);
+            t_step = new Step(__instance, world, cold, m, world.Characters.IdOf((int)__args[s_slot]), w, own) { Tick = world.Tick, Dt = (float)__args[s_dt] };
+            Interlocked.Increment(ref s_steps);
             Ran("WorkStep.prefix");
         }
         catch (Exception e)
         {
             t_step = null;
-            Fault("the work step", e.GetType().Name + ": " + e.Message);
+            foreach (var part in Parts.Where(p => p.On)) Fault(part, "the work step", e.GetType().Name + ": " + e.Message);
         }
     }
 
-    /// <summary>
-    /// The speed of the blended skill in place of the game's single-skill speed, after checking that the speed handed in is the game's
-    /// single-skill value.
-    /// </summary>
-    static void ProduceStepPrefix(Machine m, ref float s)
+    /// <summary>The speed of the blended skill in place of the game's single-skill speed (<see cref="Blended"/>).</summary>
+    static void ProduceStepPrefix(object[] __args)
     {
         var step = t_step;
-        if (step is null || !ReferenceEquals(step.Machine, m)) return;
+        if (step is null || !Speed.On || !ReferenceEquals(step.Machine, __args[s_stepMachine])) return;
         try
         {
             Ran("ProduceStep.prefix");
-            float own = s_effective!(step.Cold, step.Own);
-            float expected = own < 0 ? 1 : s_lerp!(0.5f, 1.4f, own / 100);
-            if (BitConverter.SingleToInt32Bits(expected) != BitConverter.SingleToInt32Bits(s))
+            float s = (float)__args[s_speed];
+            float strength = Skill(step.Cold, StatsEnumerated.Strength), labouring = Skill(step.Cold, StatsEnumerated.Labouring);
+            float blended = Blended(s, step.Own == StatsEnumerated.Strength ? strength : labouring, Blend.Skill(strength, labouring, step.W), out bool expected);
+            if (!float.IsFinite(blended))
             {
-                // Not the game's value as the blend knows it: leave this step entirely to the game (speed and experience).
-                t_step = null;
-                Interlocked.Increment(ref s_mismatches);
-                Fault("the speed check", $"the work step's speed {s:R} is not the single-skill value {expected:R}");
+                Fault(Speed, "the blended speed", $"{s:R} became {blended:R}");
                 return;
             }
-            float other = s_effective!(step.Cold, step.Added);
-            float skill = step.Own == StatsEnumerated.Strength ? Blend.Skill(own, other, step.W) : Blend.Skill(other, own, step.W);
-            s = skill < 0 ? 1 : s_lerp!(0.5f, 1.4f, skill / 100);
+            if (!expected)
+            {
+                Interlocked.Increment(ref s_rescaled);
+                if (Interlocked.Exchange(ref s_rescaleLogged, 1) == 0)
+                    s_log($"the work speed {s:R} is not the game's own for that skill as the blend knows it (another mod, or a changed formula): it is multiplied by blended / own speed.");
+            }
+            __args[s_speed] = blended;
         }
         catch (Exception e)
         {
-            t_step = null;
-            Fault("the producer step", e.GetType().Name + ": " + e.Message);
+            Fault(Speed, "the producer step", e.GetType().Name + ": " + e.Message);
         }
     }
 
     /// <summary>
-    /// Runs the game's operating experience for the added skill at that skill's share, and marks the caller's own operating experience that
-    /// follows (the job's own skill) for its share.
+    /// The speed to work at when the game hands in <paramref name="s"/>: the blended skill's own speed when <paramref name="s"/> is bit for bit the
+    /// single-skill speed (<paramref name="expected"/>), else <paramref name="s"/> times blended speed / own speed.
     /// </summary>
-    static void WorkStepPostfix(World world, CharacterCold cold, float dt)
+    internal static float Blended(float s, float own, float skill, out bool expected)
+    {
+        float ownSpeed = Blend.Speed(own), speed = Blend.Speed(skill);
+        expected = BitConverter.SingleToInt32Bits(ownSpeed) == BitConverter.SingleToInt32Bits(s);
+        return expected ? speed : s * (speed / ownSpeed);
+    }
+
+    /// <summary>A stat's level with its medical multiplier, as the game reads it for work (ProductionSystem.Effective).</summary>
+    static float Skill(CharacterCold cold, StatsEnumerated stat) => (cold.Stats?[stat] ?? 0) * (cold.Medical?.StatMultiplier(stat) ?? 1);
+
+    /// <summary>Marks the worker's own gain, which the game gives right after the work step, to be split.</summary>
+    static void WorkStepPostfix()
     {
         var step = t_step;
         t_step = null;
-        if (step is null || !s_on || !ReferenceEquals(step.Cold, cold)) return;
-        try
-        {
-            Ran("WorkStep.postfix");
-            (t_xpWho, t_xpSkill, t_xpShare, t_xpSet) = (step.Who, step.Added, step.W, true);
-            s_operatingXp!(step.Production, world, cold, (int)step.Added, dt);
-            t_xpSet = false;
-            (t_pendWho, t_pendSkill, t_pendTick, t_pendShare, t_pendSet) = (step.Who, step.Own, world.Tick, step.W, true);
-            Interlocked.Increment(ref s_steps);
-        }
-        catch (Exception e)
-        {
-            t_xpSet = false;
-            t_pendSet = false;
-            Fault("the added experience", e.GetType().Name + ": " + e.Message);
-        }
+        if (step is null || !Xp.On) return;
+        Ran("WorkStep.postfix");
+        t_pending = step;
+        if (Splits == 0 && Steps > SplitPatience && Interlocked.Exchange(ref s_splitLogged, 1) == 0)
+            s_log($"{Steps} hand-mining steps and the game's own experience for them never came: hand mining trains only the job's own skill, as in the game.");
     }
 
     /// <summary>Clears the step whatever happened (the exception, if any, goes on as it came).</summary>
-    static void WorkStepFinalizer()
-    {
-        t_step = null;
-        t_xpSet = false;
-    }
+    static void WorkStepFinalizer() => t_step = null;
 
     /// <summary>
-    /// The experience filter's answer (<see cref="BlendSystem.Gain"/>): the two work gains of a blended step, each its skill's share; any other
-    /// gain as it came. Reads the thread's own marks, set on this thread by the work step that makes the gain; each mark is used once.
+    /// The experience filter's answer (<see cref="BlendSystem.Gain"/>): a blended step's own gain at its share, after which the added skill's gain
+    /// is run at its share; any other gain as it came. Reads the thread's own marks, set on this thread by the work step that makes the gain.
     /// </summary>
     public static float Scale(in ExperienceGain gain)
     {
         if (gain.Source != ExperienceSource.Work) return gain.Amount;
-        if (t_xpSet && gain.Skill == t_xpSkill && gain.Character == t_xpWho)
+        if (t_adding is { } adding)
         {
-            t_xpSet = false;
+            if (gain.Skill != adding.Added || gain.Character != adding.Who) return gain.Amount;
+            t_adding = null;
             Ran("filter.added");
-            return Blend.Part(gain.Amount, t_xpShare, strength: gain.Skill == StatsEnumerated.Strength);
+            return Blend.Part(gain.Amount, adding.W, strength: gain.Skill == StatsEnumerated.Strength);
         }
-        if (t_pendSet && gain.Skill == t_pendSkill && gain.Character == t_pendWho && gain.Tick == t_pendTick)
+        if (t_pending is { } own && gain.Skill == own.Own && gain.Character == own.Who && gain.Tick == own.Tick)
         {
-            t_pendSet = false;
+            t_pending = null;
+            if (!Xp.On) return gain.Amount;
             Ran("filter.own");
-            return Blend.Part(gain.Amount, t_pendShare, strength: gain.Skill == StatsEnumerated.Strength);
+            return Add(own) ? Blend.Part(gain.Amount, own.W, strength: gain.Skill == StatsEnumerated.Strength) : gain.Amount;
         }
         return gain.Amount;
+    }
+
+    /// <summary>
+    /// Runs the game's operating experience for the added skill. False when it failed: the own gain then stays whole. A gain that raised the skill
+    /// without passing the filter was not scaled, so the part is turned off at once.
+    /// </summary>
+    static bool Add(Step step)
+    {
+        t_adding = step;
+        try
+        {
+            float before = step.Cold.Stats?.Stored(step.Added) ?? 0;
+            s_operatingXp!(step.Production, step.World, step.Cold, (int)step.Added, step.Dt);
+            bool unscaled = t_adding is not null && (step.Cold.Stats?.Stored(step.Added) ?? 0) > before;
+            // The own skill is the one in use, as the game marked it before its gain.
+            step.Cold.UseSkill(step.Own, step.Tick);
+            if (unscaled)
+            {
+                Xp.Count();
+                TurnOff(Xp, "the added experience did not pass the experience filter");
+                return true;
+            }
+            Interlocked.Increment(ref s_splits);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Fault(Xp, "the added experience", e.GetType().Name + ": " + e.Message);
+            return false;
+        }
+        finally
+        {
+            t_adding = null;
+        }
     }
 
     // ---- tests (Debug builds only) ----
 
 #if DEBUG
 
-    /// <summary>Tests only: lets <see cref="Install"/> run again after a refusal (nothing was patched).</summary>
-    internal static void ResetInstallForTests()
+    /// <summary>Tests only: lets <see cref="Install"/> run again (after taking the hooks of <paramref name="harmony"/> off).</summary>
+    internal static void ResetInstallForTests(Harmony? harmony = null)
     {
-        if (s_state == LayerState.Active) return;
+        foreach (var check in Checks)
+            if (harmony is not null && check.Method is { } m) Undo(harmony, m);
         s_installed = false;
-        UnknownVersion = false;
-        (s_state, s_why) = (LayerState.NotInstalled, null);
+        s_operatingXp = null;
+        foreach (var part in Parts) part.LeaveOut("not installed");
+        ResetCountersForTests();
     }
 
-    /// <summary>Tests only: clears the faults and turns an installed layer back on.</summary>
+    /// <summary>Tests only: clears the faults and turns the installed parts back on.</summary>
     internal static void ResetFaultsForTests()
     {
-        s_faults = 0;
-        s_mismatches = 0;
-        s_faultLogged = 0;
-        s_lastFault = null;
-        if (s_state is LayerState.Active or LayerState.Faulted && s_operatingXp is not null)
-        {
-            s_on = true;
-            (s_state, s_why) = (LayerState.Active, null);
-        }
+        ResetCountersForTests();
+        foreach (var part in Parts.Where(p => p.Faulted)) part.Start();
     }
 
-    /// <summary>Tests only: switches the installed patches off and on (off: each gives the game's value).</summary>
+    static void ResetCountersForTests()
+    {
+        foreach (var part in Parts) part.ClearFaults();
+        (s_rescaled, s_steps, s_splits, s_faultLogged, s_rescaleLogged, s_splitLogged, s_lastFault) = (0, 0, 0, 0, 0, 0, null);
+    }
+
+    /// <summary>Tests only: switches the installed parts off and on (off: each gives the game's value).</summary>
     internal static bool OnForTests
     {
-        get => s_on;
-        set => s_on = value && s_operatingXp is not null;
+        get => Running;
+        set
+        {
+            foreach (var part in Parts.Where(p => p.Why is null)) part.Pause(value);
+        }
     }
 #endif
 }

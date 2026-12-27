@@ -1,113 +1,79 @@
 using System.Reflection;
 using Meitou.Simulation;
-using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Production;
 
 namespace MeitouMiningBlend.Engine;
 
 /// <summary>
-/// One method the blend depends on: patched (the blend runs inside it) or an anchor (not patched, but the blend relies on what it does: the
-/// skill read and the linear blend it copies the work speed from, the operating experience it runs for Labouring, the callers that run the
-/// operating experience right after the work step, the experience entry and the stat gain the filter sees).
+/// One method of the game the blend hooks or calls, looked up by name and by what it must take (1.1.0): <see cref="Needs"/> are the parameter
+/// types it must have, whatever their order and whatever else it takes. <see cref="Patched"/>: a hook runs in it, so it must be too large for the
+/// JIT to inline.
 /// </summary>
-public sealed record TargetSpec(Type Type, string Name, string[] Parameters, bool Patched)
+public sealed record TargetSpec(Type Type, string Name, Type[] Needs, bool Patched)
 {
-    /// <summary>The method as "Type.Name(parameters)", the key of its known fingerprint.</summary>
-    public override string ToString() => $"{Type.Name}.{Name}({string.Join(", ", Parameters)})";
+    /// <summary>"Type.Name", as the log names it.</summary>
+    public override string ToString() => $"{Type.Name}.{Name}";
 }
 
-/// <summary>The outcome of checking one <see cref="TargetSpec"/> on the running MeitouClient.</summary>
-public sealed record TargetCheck(TargetSpec Spec, MethodInfo? Method, int Il, string Fingerprint, string? Problem)
+/// <summary>The outcome of looking up one <see cref="TargetSpec"/>: the method, or why the blend cannot use it.</summary>
+public sealed record TargetCheck(TargetSpec Spec, MethodInfo? Method, string? Problem)
 {
-    /// <summary>Whether the method was found exactly as known.</summary>
+    /// <summary>Whether the blend can use the method.</summary>
     public bool Ok => Problem is null;
 }
 
 /// <summary>
-/// The blend's targets on MeitouClient 0.49.1 and their check at start: each must exist with the expected parameter types and 0.49.1's
-/// canonical fingerprint (<see cref="KnownPrints"/>), a patched one must be too large for the JIT to inline (over 100 bytes of IL, not marked
-/// AggressiveInlining: the game runs without tiered compilation, so a caller compiled once with the original inlined would never run the patch),
-/// and the game's reader list must be 0.49.1's (a new caller of the work step, the producer step, the operating experience or the skill read
-/// is a work path the blend does not know).
+/// The game methods the blend uses. A new MeitouClient version or changed code inside them is no reason to stay off (1.1.0; 1.0.0 compared
+/// whole method bodies): only a method that is gone, no longer takes what the hook reads, or is small enough to be inlined is, and only for the
+/// part of the blend that needs it. Whether their code is the code this version was written on is written to the log (<see cref="Changed"/>).
 /// </summary>
 public static class Targets
 {
-    /// <summary>The largest IL body RyuJIT inlines without AggressiveInlining (DEFAULT_MAX_INLINE_SIZE).</summary>
+    /// <summary>The largest IL body RyuJIT inlines without AggressiveInlining (DEFAULT_MAX_INLINE_SIZE): the game runs without tiered compilation, so
+    /// a caller compiled with the original inlined would never run the hook.</summary>
     public const int MaxInlineIl = 100;
 
     const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
     static readonly Type P = typeof(ProductionSystem);
 
-    /// <summary>The work step: patched (prefix, postfix, finalizer).</summary>
-    public static readonly TargetSpec WorkStep = new(P, "WorkStep", ["World", "Int32", "CharacterCold", "Machine", "Single", "Int32[]"], true);
+    /// <summary>The work step (both parts): which worker, at which machine, for how long.</summary>
+    public static readonly TargetSpec WorkStep = new(P, "WorkStep", [typeof(World), typeof(int), typeof(CharacterCold), typeof(Machine), typeof(float)], true);
 
-    /// <summary>The producer step the work step hands its speed to: patched (prefix).</summary>
-    public static readonly TargetSpec ProduceStep = new(P, "ProduceStep", ["World", "Machine", "Single", "Single", "Nullable`1"], true);
+    /// <summary>The producer step the work step hands its speed to (the speed part).</summary>
+    public static readonly TargetSpec ProduceStep = new(P, "ProduceStep", [typeof(Machine), typeof(float)], true);
 
-    /// <summary>The operating experience: run once more by the blend, for Labouring.</summary>
-    public static readonly TargetSpec OperatingXp = new(P, "OperatingXp", ["World", "CharacterCold", "Int32", "Single"], false);
+    /// <summary>The operating experience, run once more for the added skill (the experience part).</summary>
+    public static readonly TargetSpec OperatingXp = new(P, "OperatingXp", [typeof(World), typeof(CharacterCold), typeof(int), typeof(float)], false);
 
-    /// <summary>The skill read with its medical multiplier: called by the blend for both stats.</summary>
-    public static readonly TargetSpec Effective = new(P, "Effective", ["CharacterCold", "StatsEnumerated"], false);
-
-    /// <summary>The linear blend: called by the blend for the speed.</summary>
-    public static readonly TargetSpec Lerp = new(P, "Lerp", ["Single", "Single", "Single"], false);
+    /// <summary>Every target.</summary>
+    public static readonly TargetSpec[] AllTargets = [WorkStep, ProduceStep, OperatingXp];
 
     /// <summary>
-    /// Every target: the two patched, the two the blend calls, and the anchors: the operating experience's amount, the two callers of the work
-    /// step (each runs the operating experience right after it, which the Strength half relies on), the experience entry, the stat gain the
-    /// filter sees, the skill-in-use mark, the frame time, and the machine data's loader (the job table matches a running machine by the building
-/// id, functionality, stat, function and resource it sets).
+    /// Looks <paramref name="spec"/> up: the one method of its name that takes everything it needs. The operating experience is called by the
+    /// blend, so it must take exactly what it needs, in that order.
     /// </summary>
-    public static readonly TargetSpec[] AllTargets =
-    [
-        WorkStep, ProduceStep, OperatingXp, Effective, Lerp,
-        new(P, "OperateXp", ["Int32"], false),
-        new(P, "WorkMachine", ["World", "Int32", "CharacterHot&", "CharacterCold", "BuildSite", "Machine", "Single", "Int32[]", "Nullable`1"], false),
-        new(P, "TownOperate", ["World", "Int32", "CharacterCold", "Machine", "Single"], false),
-        new(typeof(XpService), "Continuous", ["CharacterStats", "RaceData", "StatsEnumerated", "Single", "Single", "ExperienceSource"], false),
-        new(typeof(CharacterStats), "Gain", ["StatsEnumerated", "Single", "Single", "ExperienceSource"], false),
-        new(typeof(CharacterCold), "UseSkill", ["StatsEnumerated", "Int64"], false),
-        new(typeof(World), "FrameSeconds", ["Single"], false),
-        new(typeof(Meitou.Data.Gameplay.Construction.MachineData), "From", ["GameDatabase", "GameRecord"], false),
-    ];
-
-    /// <summary>The method of <paramref name="spec"/> on the running game, or null (none, or more than one).</summary>
-    public static MethodInfo? Find(TargetSpec spec)
+    public static TargetCheck Check(TargetSpec spec)
     {
-        var hits = spec.Type.GetMethods(All)
-            .Where(m => m.Name == spec.Name && m.GetParameters().Select(p => p.ParameterType.Name).SequenceEqual(spec.Parameters)).ToList();
-        return hits.Count == 1 ? hits[0] : null;
+        var named = spec.Type.GetMethods(All).Where(m => m.Name == spec.Name).ToList();
+        if (named.Count == 0) return new(spec, null, $"{spec} is not there");
+        var fit = named.Where(m => spec.Patched ? Fits(m, spec.Needs) : Exactly(m, spec.Needs)).ToList();
+        if (fit.Count != 1) return new(spec, null, fit.Count == 0 ? $"{spec} no longer takes what the blend needs" : $"{spec}: {fit.Count} methods fit");
+        var method = fit[0];
+        if (spec.Patched && (method.GetMethodBody()?.GetILAsByteArray()?.Length is not (> MaxInlineIl)
+            || method.MethodImplementationFlags.HasFlag(MethodImplAttributes.AggressiveInlining)))
+            return new(spec, null, $"{spec} is small enough to be inlined, so a hook in it might not run");
+        return new(spec, method, null);
     }
 
-    /// <summary>Checks <paramref name="spec"/> against <paramref name="known"/> (its fingerprint on 0.49.1).</summary>
-    public static TargetCheck Check(TargetSpec spec, string? known)
-    {
-        var m = Find(spec);
-        if (m is null) return new(spec, null, 0, "missing", $"{spec} is not there");
-        int il = m.GetMethodBody()?.GetILAsByteArray()?.Length ?? 0;
-        string print = Gate.Fingerprint(m);
-        if (print != known) return new(spec, m, il, print, $"{spec} differs (fingerprint {print}, known {known ?? "none"})");
-        if (spec.Patched && (il <= MaxInlineIl || m.MethodImplementationFlags.HasFlag(MethodImplAttributes.AggressiveInlining)))
-            return new(spec, m, il, print, $"{spec} could be inlined ({il} bytes of IL)");
-        return new(spec, m, il, print, null);
-    }
+    static bool Exactly(MethodInfo m, Type[] needs) => !m.IsStatic && m.GetParameters().Select(p => p.ParameterType).SequenceEqual(needs);
 
-    /// <summary>
-    /// The gate: every target and the reader list against <paramref name="prints"/> and <paramref name="readers"/> (default: 0.49.1's). Problem:
-    /// the first difference and how many checks differ, or null when the running game is the known one.
-    /// </summary>
-    public static (IReadOnlyList<TargetCheck> Checks, string? Problem) Resolve(IReadOnlyDictionary<string, string>? prints = null,
-        IReadOnlyList<string>? readers = null)
-    {
-        prints ??= KnownPrints.Prints;
-        readers ??= KnownPrints.Readers;
-        var checks = AllTargets.Select(s => Check(s, prints.GetValueOrDefault(s.ToString()))).ToList();
-        string? readerProblem = Gate.ReadersDiffer(readers);
-        int bad = checks.Count(c => !c.Ok) + (readerProblem is null ? 0 : 1);
-        if (bad == 0) return (checks, null);
-        string first = checks.FirstOrDefault(c => !c.Ok)?.Problem ?? readerProblem!;
-        return (checks, $"{first} ({bad} of {checks.Count + 1} checks differ from MeitouClient {KnownPrints.Version})");
-    }
+    static bool Fits(MethodInfo m, Type[] needs) => !m.IsGenericMethodDefinition && needs.All(t => IndexOf(m, t) >= 0);
+
+    /// <summary>The first parameter of type <paramref name="type"/> in <paramref name="m"/>, or -1.</summary>
+    public static int IndexOf(MethodBase m, Type type) => Array.FindIndex(m.GetParameters(), p => p.ParameterType == type);
+
+    /// <summary>The targets found whose code is not the code this version was written on (<see cref="KnownPrints"/>): for the log only.</summary>
+    public static IReadOnlyList<string> Changed(IEnumerable<TargetCheck> checks) =>
+        [.. checks.Where(c => c.Method is not null && Gate.Fingerprint(c.Method) != KnownPrints.Prints.GetValueOrDefault(c.Spec.ToString())).Select(c => c.Spec.ToString())];
 }

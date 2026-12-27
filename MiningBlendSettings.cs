@@ -10,8 +10,8 @@ public sealed class MiningBlendSettings
 {
     /// <summary>Whether hand mining blends Strength and Labouring.</summary>
     [Setting("Blend Strength and Labouring for hand mining", Hint = "Hand mining (iron, stone and copper mines and rocks worked by hand; not "
-        + "drills) works at a blend of the worker's Strength and Labouring and trains both. Works by itself; KPAF is not needed (with its \"Hard "
-        + "labor uses strength\" the same mines blend). Player operators, NPC workers and slaves alike. Off: the game's own single-skill job. In "
+        + "drills) works at a blend of the worker's Strength and Labouring and trains both. Works by itself. "
+        + "Player operators, NPC workers and slaves alike. Off: the game's own single-skill job. In "
         + "multiplayer the host's setting applies. Acts at once.")]
     public bool On { get; set; } = true;
 
@@ -23,8 +23,8 @@ public sealed class MiningBlendSettings
 
     /// <summary>Whether the blend is active, and the versions; read-only.</summary>
     [Setting("Status (MeitouMiningBlend " + Version + ")", Hint = "Whether the blend runs, how many hand mines in the game data blend at this "
-        + "share, and faults (3 turn it off for the session). The blend is left off when this MeitouClient version has not been checked; the "
-        + "notice and the log name it (read-only).", MaxLength = 300)]
+        + "share, and faults (3 turn that part off for the session). A new MeitouClient version stays on; a part turns off only when "
+        + "the game no longer has what it hooks into, with a notice (read-only).", MaxLength = 300)]
     public string ActiveRow
     {
         get => Shown;
@@ -32,7 +32,7 @@ public sealed class MiningBlendSettings
     }
 
     /// <summary>The mod's version, as in meitou.json and the assembly (a test keeps them equal).</summary>
-    internal const string Version = "1.0.0";
+    internal const string Version = "1.1.0";
 
     /// <summary>The "Active" text, replaced whole by the host's frame.</summary>
     internal string Shown { get; set; } = "waiting";
